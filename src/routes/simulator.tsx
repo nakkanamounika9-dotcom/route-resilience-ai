@@ -176,12 +176,10 @@ function SimulatorPage() {
                   selectedLink={selectedLink}
                   onNodeClick={(id) => {
                     setSelectedNode(id);
-                    setSelectedLink(null);
                     if (!isLocked("failure")) setSection("failure");
                   }}
                   onLinkClick={(id) => {
                     setSelectedLink(id);
-                    setSelectedNode(null);
                     if (!isLocked("failure")) setSection("failure");
                   }}
                 />
@@ -213,7 +211,7 @@ function SimulatorPage() {
             {section === "algorithms" && <AlgorithmPanel sim={sim} />}
             {section === "constraints" && <ConstraintsPanel sim={sim} />}
             {section === "failure" && (
-              <FailurePanel sim={sim} selectedNode={selectedNode} selectedLink={selectedLink} />
+              <FailurePanel sim={sim} selectedNode={selectedNode} selectedLink={selectedLink} onNodeSelect={setSelectedNode} onLinkSelect={setSelectedLink} />
             )}
             {section === "health" && <HealthPanel sim={sim} />}
             {section === "performance" && <PerformancePanel sim={sim} />}

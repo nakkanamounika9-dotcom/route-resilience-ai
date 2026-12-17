@@ -63,6 +63,8 @@ export function useSimulator() {
   );
 
   const health = useMemo(() => networkHealth(graph), [graph]);
+  const latestPlan = useRef(plan);
+  latestPlan.current = plan;
 
   // Keep the active (installed) route in sync when it becomes invalid.
   useEffect(() => {
@@ -113,10 +115,13 @@ export function useSimulator() {
       HEAL_STEPS.forEach((_, i) => {
         const t = setTimeout(() => {
           setHealStep(i);
-          if (i > 0 && messages[i - 1]) log(messages[i - 1]!, i === HEAL_STEPS.length - 1 ? "success" : "info");
+          if (i > 0 && messages[i - 1] && (i < HEAL_STEPS.length - 2 || latestPlan.current.primary)) log(messages[i - 1]!, i === HEAL_STEPS.length - 1 ? "success" : "info");
           if (i === HEAL_STEPS.length - 1) {
+            const replacement = latestPlan.current.primary;
+            setActivePath(replacement?.path ?? []);
+            if (!replacement) log("Recovery blocked — no valid route. Restore components or relax constraints.", "error");
             setHealing(false);
-            setRecoveryMs(Date.now() - t0);
+            setRecoveryMs(replacement ? Date.now() - t0 : null);
           }
         }, i * 320);
         timers.current.push(t);
@@ -127,24 +132,19 @@ export function useSimulator() {
 
   // Auto self-heal when the installed route breaks.
   useEffect(() => {
-    if (!autoHeal || !activePath.length) return;
+    if (!autoHeal || !activePath.length || healing) return;
     const broken =
-      activePath.some((id) => graph.nodes.find((n) => n.id === id)?.status === "failed") ||
+      activePath.some((id) => !graph.nodes.some((n) => n.id === id && n.status !== "failed")) ||
       activePath
         .slice(0, -1)
         .some(
           (n, i) =>
-            graph.links.find((l) => l.id === linkId(n, activePath[i + 1]!))?.status ===
-            "failed",
+            !graph.links.some((l) => l.id === linkId(n, activePath[i + 1]!) && l.status !== "failed"),
         );
     if (broken) {
       runHealing("Active route is unavailable — self-healing triggered");
-      const t = setTimeout(() => {
-        setActivePath(plan.primary?.path ?? []);
-      }, HEAL_STEPS.length * 320);
-      timers.current.push(t);
     }
-  }, [graph, activePath, autoHeal, plan.primary, runHealing]);
+  }, [graph, activePath, autoHeal, healing, runHealing]);
 
   const failNode = (id: string) => {
     patchNode(id, { status: "failed" });
@@ -167,7 +167,7 @@ export function useSimulator() {
     setGraph((g) => ({
       ...g,
       links: g.links.map((l) => {
-        if (l.id !== id) return l;
+        if (l.id !== id || l.status === "failed") return l;
         if (kind === "latency") return { ...l, latency: Math.round(l.latency * 1.6) };
         if (kind === "loss")
           return { ...l, packetLoss: Math.round((l.packetLoss + 2.5) * 10) / 10 };
@@ -240,6 +240,7 @@ export function useSimulator() {
 
   const runDemo = () => {
     reset();
+    setAutoHeal(true);
     const seq: [number, () => void][] = [
       [400, () => { setSource("R1"); setDestination("R10"); log("Demo scenario started: R1 → R10", "info"); }],
       [900, () => { patchNode("R5", { cpu: 88, congestion: 78, packetLoss: 6, latencyTrend: "increasing" }); log("Router R5 health decreased", "warn"); }],

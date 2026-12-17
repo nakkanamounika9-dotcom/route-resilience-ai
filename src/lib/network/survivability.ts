@@ -592,98 +592,36 @@ function usableDegree(g: NetworkGraph, id: string): number {
   return g.links.filter((l) => isLinkUsable(g, l) && (l.a === id || l.b === id)).length;
 }
 
-/**
- * Minimal set of links to add so the network becomes 2-link-connected
- * (λ ≥ 2): first join disconnected components, then pair the leaves of the
- * bridge-block tree (Eswaran–Tarjan, Kuipers §3.1).
- */
+/** Greedy augmentation advisor. Each proposed new link is verified to reduce
+ * disconnected components or bridges; suggestions are not a minimum-size proof.
+ * Failed routers require restoration, not new links to failed endpoints. */
 export function augmentationSuggestions(g: NetworkGraph): AugmentationResult {
-  const comps = connectedComponents(g);
-  const suggestions: AugmentationSuggestion[] = [];
-
-  const existingLink = (a: string, b: string) => g.links.some((l) => l.id === linkId(a, b));
-  const isHealthy = (id: string) => g.nodes.find((n) => n.id === id)?.status !== "failed";
-  /** Healthy node candidates of a block, highest usable degree first. */
-  const candidates = (block: string[]): string[] =>
-    block.filter(isHealthy).sort((x, y) => usableDegree(g, y) - usableDegree(g, x));
-  /** First healthy, not-already-linked pair between two blocks. */
-  const pickPair = (as: string[], bs: string[]): [string, string] | null => {
-    for (const a of as) for (const b of bs) if (a !== b && !existingLink(a, b)) return [a, b];
-    return null;
-  };
-  const push = (pair: [string, string] | null, reason: string) => {
-    if (!pair) return;
-    if (suggestions.some((s2) => (s2.a === pair[0] && s2.b === pair[1]) || (s2.a === pair[1] && s2.b === pair[0]))) return;
-    suggestions.push({ a: pair[0], b: pair[1], reason });
-  };
-
-  if (comps.length > 1) {
-    const cands = comps.map(candidates);
-    // Every component needs at least one healthy router to be reconnected.
-    if (cands.every((c) => c.length > 0)) {
-      for (let i = 1; i < cands.length; i++) {
-        push(pickPair(cands[i - 1]!, cands[i]!), `Reconnect isolated component ${i + 1} to the rest of the network`);
-      }
-    }
-  }
-
-  const { bridges } = findCriticalComponents(g);
-  if (bridges.length) {
-    const bridgeSet = new Set(bridges);
-    // blocks = components left after removing the bridges
-    const blockOf = new Map<string, number>();
-    const blockNodes: string[][] = [];
-    const adj = usableAdj(g);
-    const seen = new Set<string>();
-    for (const n of g.nodes) {
-      if (seen.has(n.id)) continue;
-      const block: string[] = [];
-      const q = [n.id];
-      seen.add(n.id);
-      while (q.length) {
-        const u = q.shift()!;
-        blockOf.set(u, blockNodes.length);
-        block.push(u);
-        for (const { node: v, link } of adj.get(u) ?? []) {
-          if (bridgeSet.has(link.id) || seen.has(v)) continue;
-          seen.add(v);
-          q.push(v);
-        }
-      }
-      blockNodes.push(block);
-    }
-    // bridge tree degree per block
-    const blockDegree = new Map<number, number>();
-    for (const id of bridges) {
-      const l = g.links.find((x) => x.id === id);
-      if (!l) continue;
-      const ba = blockOf.get(l.a)!;
-      const bb = blockOf.get(l.b)!;
-      blockDegree.set(ba, (blockDegree.get(ba) ?? 0) + 1);
-      blockDegree.set(bb, (blockDegree.get(bb) ?? 0) + 1);
-    }
-    const leaves = [...blockDegree.entries()]
-      .filter(([, d]) => d === 1)
-      .map(([b]) => b)
-      .sort((x, y) => x - y);
-    const pairLeaf = (x: number, y: number) =>
-      push(
-        pickPair(candidates(blockNodes[x] ?? []), candidates(blockNodes[y] ?? [])),
-        "Bridge-tree leaf pairing — removes a single point of failure (Eswaran–Tarjan)",
-      );
-    const r = leaves.length;
-    const m = Math.floor(r / 2);
-    for (let i = 0; i < m; i++) pairLeaf(leaves[i]!, leaves[i + m]!);
-    if (r > 2 && r % 2 === 1) pairLeaf(leaves[m - 1]!, leaves[r - 1]!);
-  }
-
   const report = connectivityReport(g, g.nodes[0]?.id ?? "", g.nodes[1]?.id ?? "");
-  return {
-    currentLambda: report.linkConnectivity,
-    components: comps.length,
-    suggestions,
-    goalAchieved: suggestions.length === 0,
-  };
+  const nodes = g.nodes.filter((n) => n.status !== "failed");
+  const ids = new Set(nodes.map((n) => n.id));
+  let working: NetworkGraph = { nodes, links: g.links.filter((l) => ids.has(l.a) && ids.has(l.b)) };
+  const suggestions: AugmentationSuggestion[] = [];
+  const score = (graph: NetworkGraph) => ({ components: connectedComponents(graph).length, bridges: findCriticalComponents(graph).bridges.length });
+  for (let step = 0; step < nodes.length * nodes.length; step++) {
+    const before = score(working);
+    if (before.components === 1 && before.bridges === 0) break;
+    let best: { a: string; b: string; graph: NetworkGraph; components: number; bridges: number } | null = null;
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i]!.id;
+        const b = nodes[j]!.id;
+        if (working.links.some((l) => l.id === linkId(a, b))) continue;
+        const graph: NetworkGraph = { nodes, links: [...working.links, { id: linkId(a, b), a, b, latency: 10, bandwidth: 60, reliability: 99.9, packetLoss: 0, congestion: 0, status: "healthy" }] };
+        const after = score(graph);
+        const improves = after.components < before.components || (after.components === before.components && after.bridges < before.bridges);
+        if (improves && (!best || after.components < best.components || (after.components === best.components && after.bridges < best.bridges))) best = { a, b, graph, ...after };
+      }
+    }
+    if (!best) break;
+    suggestions.push({ a: best.a, b: best.b, reason: best.components < before.components ? "Reconnect disconnected healthy components" : "Add an independent connection around critical bridges" });
+    working = best.graph;
+  }
+  return { currentLambda: report.linkConnectivity, components: report.components, suggestions, goalAchieved: report.components === 1 && report.linkConnectivity >= 2 };
 }
 
 /* ------------------------------------------------------------------ */

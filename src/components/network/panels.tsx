@@ -330,7 +330,7 @@ export function ConstraintsPanel({ sim }: { sim: Simulator }) {
 }
 
 /* ---------------- Failure simulation ---------------- */
-export function FailurePanel({ sim, selectedNode, selectedLink }: { sim: Simulator; selectedNode: string | null; selectedLink: string | null }) {
+export function FailurePanel({ sim, selectedNode, selectedLink, onNodeSelect, onLinkSelect }: { sim: Simulator; selectedNode: string | null; selectedLink: string | null; onNodeSelect: (id: string) => void; onLinkSelect: (id: string) => void }) {
   const node = sim.graph.nodes.find((n) => n.id === selectedNode);
   const link = sim.graph.links.find((l) => l.id === selectedLink);
 
@@ -338,8 +338,23 @@ export function FailurePanel({ sim, selectedNode, selectedLink }: { sim: Simulat
     <div className="space-y-4">
       <SectionTitle title="Failure Simulation" hint="Select a router or link on the graph, then inject a fault." />
       <div className="rounded border border-border p-2 text-xs">
+        <label className="mb-2 block">Router to simulate
+          <select aria-label="Router to simulate" className="mt-1 block w-full rounded border border-border bg-background p-2" value={node?.id ?? ""} onChange={(e) => onNodeSelect(e.target.value)}>
+            <option value="">Choose a router</option>
+            {sim.graph.nodes.map((n) => <option key={n.id} value={n.id}>{n.id} — {n.status}</option>)}
+          </select>
+        </label>
+        <label className="mb-2 block">Link to simulate
+          <select aria-label="Link to simulate" className="mt-1 block w-full rounded border border-border bg-background p-2" value={link?.id ?? ""} onChange={(e) => onLinkSelect(e.target.value)}>
+            <option value="">Choose a link</option>
+            {sim.graph.links.map((l) => <option key={l.id} value={l.id}>{l.a} ↔ {l.b} — {l.status}</option>)}
+          </select>
+        </label>
         <div>Selected router: <span className="font-mono text-primary">{node?.id ?? "none"}</span></div>
         <div>Selected link: <span className="font-mono text-primary">{link ? `${link.a} ↔ ${link.b}` : "none"}</span></div>
+        {node && <p>Router status: {node.status}</p>}
+        {link && <p>Link status: {link.status} · Latency {link.latency}ms · Congestion {link.congestion}% · Packet loss {link.packetLoss}%</p>}
+        {!node && !link && <p className="mt-2 text-muted-foreground">Choose a router or link above, or click one on the graph, to enable its controls.</p>}
       </div>
 
       <div className="grid grid-cols-2 gap-2">
@@ -358,7 +373,7 @@ export function FailurePanel({ sim, selectedNode, selectedLink }: { sim: Simulat
         <Label className="text-xs text-muted-foreground">Automatic self-healing</Label>
         <Switch checked={sim.autoHeal} onCheckedChange={sim.setAutoHeal} />
       </div>
-      <Button size="sm" className="w-full" onClick={sim.runDemo}>Run R5 failure demo scenario</Button>
+      <Button size="sm" className="w-full" onClick={() => { onNodeSelect("R5"); sim.runDemo(); }}>Run R5 failure demo scenario</Button>
     </div>
   );
 }
@@ -742,7 +757,7 @@ export function SurvivabilityPanel({
       <Separator />
       <SectionTitle
         title="Augmentation Advisor"
-        hint={`Eswaran–Tarjan: minimal new links for 2-link-connectivity. Current λ = ${aug.currentLambda}.`}
+        hint={`Verified link suggestions for 2-link-connectivity. Current λ = ${aug.currentLambda}. Failed routers must be restored separately.`}
       />
       {aug.goalAchieved ? (
         <div className="rounded border border-healthy/40 p-2 text-[11px] text-healthy">
@@ -750,6 +765,7 @@ export function SurvivabilityPanel({
         </div>
       ) : (
         <div className="space-y-2">
+          {!aug.suggestions.length && <p className="rounded border border-warning/40 p-2 text-[11px] text-warning">Not 2-link-connected. Restore failed routers or links, or add routers to provide another independent connection.</p>}
           {aug.suggestions.map((s, i) => (
             <div key={i} className="flex items-center justify-between gap-2 rounded border border-border p-2 text-[11px]">
               <div>
